@@ -24,7 +24,7 @@ const DOWN = '#ef5350';
 /* ---------- настройки (сохраняются в браузере) ---------- */
 const saved = JSON.parse(localStorage.getItem('screener') || '{}');
 const settings = Object.assign({
-  tf: '15', bigTf: '15', gridCount: 24, minTurnover: 0, sortKey: 'turnover', sortDir: -1,
+  tf: '15', bigTf: '15', gridCount: 24, gridMode: 'table', minTurnover: 0, sortKey: 'turnover', sortDir: -1,
   market: 'crypto', marks: {}, markFilter: 'all', groupMarked: true, spikePct: 2, spikeVol: 4,
   ind: { ema20: true, ema50: true, ema200: false, bb: false },
 }, saved);
@@ -358,7 +358,20 @@ function setStatus(online) {
 const Spikes = (() => {
   const data = new Map(); // symbol -> { bars, unsub }
   const lastEvent = new Map();
-  const events = [];
+  const EVENTS_KEEP_MS = 3 * 3600e3; // события переживают перезагрузку страницы — последние 3 часа
+  const events = (() => {
+    try {
+      const old = Date.now() - EVENTS_KEEP_MS;
+      return (JSON.parse(localStorage.getItem('spikeEvents')) || []).filter((e) => e.ts > old);
+    } catch { return []; }
+  })();
+  // пауза между событиями по монете тоже переживает перезагрузку — иначе тот же всплеск засчитается дважды
+  for (const e of events) if (!lastEvent.has(e.sym)) lastEvent.set(e.sym, e.ts);
+  let saveTimer = null;
+  const saveEvents = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => localStorage.setItem('spikeEvents', JSON.stringify(events)), 2000);
+  };
   const tickHooks = [];  // (sym, bar) на каждое обновление минутной свечи — для алертов по уровням
   const eventHooks = []; // (event) на каждый всплеск — для алертов
   let sstream;
@@ -394,6 +407,7 @@ const Spikes = (() => {
     const ev = { ts: now, sym, ...m };
     events.unshift(ev);
     if (events.length > 100) events.pop();
+    saveEvents();
     queueFeed();
     for (const fn of eventHooks) fn(ev);
   }
@@ -461,8 +475,21 @@ const Spikes = (() => {
     return { ready, total: data.size };
   }
 
+  /** Последние всплески — по одному на монету, свежие первыми (для сетки в режиме «Всплески»). */
+  function latest(n) {
+    const seen = new Set();
+    const out = [];
+    for (const e of events) {
+      if (!inMarket(e.sym) || seen.has(e.sym) || !state.instruments.has(e.sym)) continue;
+      seen.add(e.sym);
+      out.push(e);
+      if (out.length >= n) break;
+    }
+    return out;
+  }
+
   return {
-    metrics, track, renderFeed, readyCount,
+    metrics, track, renderFeed, readyCount, latest,
     onTick: (fn) => tickHooks.push(fn),
     onEvent: (fn) => eventHooks.push(fn),
     has: (sym) => data.has(sym),
@@ -1036,7 +1063,7 @@ function setMark(sym, idx) {
   computeRows();
   renderTable();
   updateBigHeader();
-  if (settings.groupMarked || settings.markFilter !== 'all') buildGrid();
+  if (settings.gridMode === 'table' && (settings.groupMarked || settings.markFilter !== 'all')) buildGrid();
   else gridCharts.find((g) => g.symbol === sym)?.cell.querySelector('.mdot')?.replaceWith(htmlEl(markDot(sym)));
   if (idx != null) refreshSpikeTracking();
 }
@@ -1176,83 +1203,193 @@ function applyLevels(g) {
   }));
 }
 
+/** Монеты для сетки: первые из таблицы или последние всплески — смотря какой режим выбран. */
+function gridSymbols() {
+  if (settings.gridMode === 'spikes') return Spikes.latest(settings.gridCount).map((e) => e.sym);
+  return state.rows.slice(0, settings.gridCount).map((r) => r.symbol);
+}
+
+function gridEmptyText() {
+  if (settings.gridMode === 'spikes') {
+    return `Всплесков пока не было. Здесь появятся графики монет, где цена за 5 минут сдвинулась на ${settings.spikePct}% ` +
+      `или объём вырос в ${settings.spikeVol} раз — самые свежие первыми. Пороги — в ленте «Всплески» под таблицей.`;
+  }
+  return settings.markFilter !== 'all' ? 'Нет монет с такой меткой — отметьте монеты цветным кружком в таблице.' : 'Нет монет под текущий фильтр.';
+}
+
+/** Ячейка сетки с пустым графиком; данные подгружает loadCell. */
+function makeCell(symbol) {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  cell.innerHTML = `
+    <div class="cell-head">
+      <b>${markDot(symbol)}${short(symbol)}</b>
+      <span class="cell-price muted"></span>
+      <span class="cell-change"></span>
+    </div>
+    <div class="cell-sub" hidden></div>
+    <div class="cell-chart"></div>`;
+  cell.addEventListener('click', (e) => {
+    if (e.target.closest('.mdot')) { e.stopPropagation(); openMarkPop(symbol, e.target); return; }
+    copySymbol(symbol);
+    openBig(symbol);
+  });
+  const chart = LightweightCharts.createChart(cell.querySelector('.cell-chart'), {
+    ...baseChartOptions(),
+    handleScroll: false,
+    handleScale: false,
+    crosshair: { horzLine: { visible: false }, vertLine: { visible: false } },
+  });
+  const series = chart.addCandlestickSeries({
+    upColor: UP, downColor: DOWN, wickUpColor: UP, wickDownColor: DOWN, borderVisible: false,
+    priceFormat: priceFormat(symbol), priceLineWidth: 1,
+  });
+  const g = { symbol, chart, series, cell, bars: [], densLines: new Map(), tf: settings.tf, spike: null };
+  applyLevels(g);
+  return g;
+}
+
+/** История свечей и live-подписка для ячейки. */
+async function loadCell(g, gen) {
+  if (gen !== gridGen || g.dead) return;
+  try {
+    g.bars = await fetchKlines(g.symbol, g.tf, MINI_BARS);
+  } catch (e) {
+    console.warn(g.symbol, e);
+    return;
+  }
+  if (gen !== gridGen || g.dead) return;
+  g.series.setData(g.bars);
+  g.chart.timeScale().fitContent();
+  markSpike(g);
+  updateCellHead(g);
+  g.unsub = stream.on(`kline.${g.tf}.${g.symbol}`, (data) => {
+    for (const k of data) {
+      const bar = wsBar(k);
+      if (mergeBar(g.bars, bar)) g.series.update(bar);
+    }
+    updateCellHead(g);
+  });
+}
+
+function dropCell(g) {
+  g.dead = true;
+  g.unsub?.();
+  g.chart.remove();
+  g.cell.remove();
+}
+
 function buildGrid() {
   const gen = ++gridGen;
   destroyGrid();
   const grid = $('grid');
   grid.innerHTML = '';
+  gridPending = false;
 
-  const symbols = state.rows.slice(0, settings.gridCount).map((r) => r.symbol);
+  const symbols = gridSymbols();
   if (!symbols.length) {
-    grid.innerHTML = `<div class="cell-empty">${settings.markFilter !== 'all' ? 'Нет монет с такой меткой — отметьте монеты цветным кружком в таблице.' : 'Нет монет под текущий фильтр.'}</div>`;
+    Dens.setGroup('grid', []);
+    grid.innerHTML = `<div class="cell-empty">${gridEmptyText()}</div>`;
     return;
   }
 
   Dens.setGroup('grid', symbols);
-  const tf = settings.tf;
+  const spikes = spikeMap();
   for (const symbol of symbols) {
-    const cell = document.createElement('div');
-    cell.className = 'cell';
-    cell.innerHTML = `
-      <div class="cell-head">
-        <b>${markDot(symbol)}${short(symbol)}</b>
-        <span class="cell-price muted"></span>
-        <span class="cell-change"></span>
-      </div>
-      <div class="cell-chart"></div>`;
-    cell.addEventListener('click', (e) => {
-      if (e.target.closest('.mdot')) { e.stopPropagation(); openMarkPop(symbol, e.target); return; }
-      copySymbol(symbol);
-      openBig(symbol);
-    });
-    grid.appendChild(cell);
-
-    const chart = LightweightCharts.createChart(cell.querySelector('.cell-chart'), {
-      ...baseChartOptions(),
-      handleScroll: false,
-      handleScale: false,
-      crosshair: { horzLine: { visible: false }, vertLine: { visible: false } },
-    });
-    const series = chart.addCandlestickSeries({
-      upColor: UP, downColor: DOWN, wickUpColor: UP, wickDownColor: DOWN, borderVisible: false,
-      priceFormat: priceFormat(symbol), priceLineWidth: 1,
-    });
-    const g = { symbol, chart, series, cell, bars: [] };
-    applyLevels(g);
-    g.densLines = new Map();
+    const g = makeCell(symbol);
+    g.spike = spikes.get(symbol) || null;
+    grid.appendChild(g.cell);
     gridCharts.push(g);
   }
-
   // история пачками по 6 запросов, затем live-подписка
-  pool(gridCharts, 6, async (g) => {
-    if (gen !== gridGen) return;
-    try {
-      g.bars = await fetchKlines(g.symbol, tf, MINI_BARS);
-    } catch (e) {
-      console.warn(g.symbol, e);
-      return;
-    }
-    if (gen !== gridGen) return;
-    g.series.setData(g.bars);
-    g.chart.timeScale().fitContent();
-    updateCellHead(g);
-    g.unsub = stream.on(`kline.${tf}.${g.symbol}`, (data) => {
-      for (const k of data) {
-        const bar = wsBar(k);
-        if (mergeBar(g.bars, bar)) g.series.update(bar);
-      }
-      updateCellHead(g);
-    });
-  });
+  pool(gridCharts, 6, (g) => loadCell(g, gen));
 }
+
+/* ---------- сетка в режиме «Всплески»: обновляется сама ---------- */
+let gridPending = false; // пришли новые всплески, пока курсор был над сеткой
+let gridSyncTimer = null;
+let gridHover = false;
+
+const spikeMap = () => (settings.gridMode === 'spikes'
+  ? new Map(Spikes.latest(settings.gridCount).map((e) => [e.sym, e]))
+  : new Map());
+
+/** Новый всплеск: через секунду-две (чтобы собрать пачку) обновить сетку. */
+function queueSpikeGrid() {
+  if (settings.gridMode !== 'spikes') return;
+  clearTimeout(gridSyncTimer);
+  gridSyncTimer = setTimeout(syncSpikeGrid, 1500);
+}
+
+/** Привести сетку к списку последних всплесков, не пересоздавая графики, которые остались. */
+function syncSpikeGrid() {
+  if (settings.gridMode !== 'spikes') return;
+  // пока курсор над сеткой — ничего не двигаем, обновим, когда уйдёт
+  if (gridHover) { gridPending = true; return; }
+  gridPending = false;
+  const want = gridSymbols();
+  if (!gridCharts.length || !want.length) { buildGrid(); return; }
+  const spikes = spikeMap();
+  const have = new Map(gridCharts.map((g) => [g.symbol, g]));
+  const fresh = [];
+  const next = want.map((sym) => {
+    let g = have.get(sym);
+    if (g) have.delete(sym);
+    else { g = makeCell(sym); fresh.push(g); }
+    const ev = spikes.get(sym) || null;
+    if (ev !== g.spike) { g.spike = ev; markSpike(g); }
+    return g;
+  });
+  for (const g of have.values()) dropCell(g);
+  const grid = $('grid');
+  for (const g of next) grid.appendChild(g.cell); // переставляет существующие ячейки в новом порядке
+  gridCharts = next;
+  Dens.setGroup('grid', want);
+  for (const g of next) updateCellHead(g);
+  const gen = gridGen;
+  pool(fresh, 6, (g) => loadCell(g, gen));
+}
+
+/** Метка ⚡ на свече, где случился всплеск. */
+function markSpike(g) {
+  if (!g.bars.length) return;
+  const ev = g.spike;
+  let bar = null;
+  if (ev) for (let i = g.bars.length - 1; i >= 0; i--) if (g.bars[i].ms <= ev.ts) { bar = g.bars[i]; break; }
+  g.series.setMarkers(bar ? [{
+    time: bar.time, position: ev.ch5 >= 0 ? 'belowBar' : 'aboveBar',
+    color: ev.ch5 >= 0 ? UP : DOWN, shape: ev.ch5 >= 0 ? 'arrowUp' : 'arrowDown', text: '⚡',
+  }] : []);
+}
+
+const agoText = (ms) => {
+  const m = Math.floor((Date.now() - ms) / 60e3);
+  return m < 1 ? 'только что' : m < 60 ? `${m} мин назад` : `${Math.floor(m / 60)} ч ${m % 60} мин назад`;
+};
 
 function updateCellHead(g) {
   const b = g.bars;
   if (!b.length) return;
   const last = b[b.length - 1].close;
-  const change = (last / b[0].open - 1) * 100;
   g.cell.querySelector('.cell-price').textContent = fmtPrice(g.symbol, last);
-  g.cell.querySelector('.cell-change').innerHTML = fmtPct(change) + '<span class="muted">%</span>';
+  const el = g.cell.querySelector('.cell-change');
+  const sub = g.cell.querySelector('.cell-sub');
+  if (g.spike) {
+    // в режиме «Всплески» вместо изменения за окно — сам всплеск: на сколько, объём и когда
+    const e = g.spike;
+    const hasVol = Number.isFinite(e.volx);
+    el.innerHTML = `⚡ ${fmtPct(e.ch5)}<span class="muted">% за 5м</span>`;
+    sub.innerHTML = `${new Date(e.ts).toLocaleTimeString().slice(0, 5)} · ${agoText(e.ts)}` +
+      (hasVol ? ` · <span class="${e.volx >= settings.spikeVol ? 'hot-v' : ''}">объём ×${e.volx.toFixed(1)}</span>` : '');
+    sub.hidden = false;
+    g.cell.title = `Всплеск в ${new Date(e.ts).toLocaleTimeString()}: цена за 5 минут ${fmtPct(e.ch5)}%` +
+      (hasVol ? `, объём в ${e.volx.toFixed(1)} раза выше среднего` : '') + '\nМетка ⚡ на графике — свеча всплеска. Клик — открыть большой график';
+    return;
+  }
+  const change = (last / b[0].open - 1) * 100;
+  el.innerHTML = fmtPct(change) + '<span class="muted">%</span>';
+  sub.hidden = true;
+  g.cell.title = '';
 }
 
 const volBar = (b) => ({ time: b.time, value: b.volume, color: b.close >= b.open ? 'rgba(38,166,154,0.5)' : 'rgba(239,83,80,0.5)' });
@@ -1528,6 +1665,21 @@ function bindControls() {
   renderSeg($('tfGrid'), settings.tf, (k) => { settings.tf = k; saveSettings(); buildGrid(); }, 'мини-графики в сетке');
   renderSeg($('tfBig'), settings.bigTf, (k) => { settings.bigTf = k; saveSettings(); if (big.symbol) openBig(big.symbol); }, 'большой график');
 
+  const modeBtns = $('gridMode').querySelectorAll('[data-k]');
+  const showMode = () => modeBtns.forEach((b) => b.classList.toggle('on', b.dataset.k === settings.gridMode));
+  showMode();
+  $('gridMode').onclick = (e) => {
+    const k = e.target.closest('[data-k]')?.dataset.k;
+    if (!k || k === settings.gridMode) return;
+    settings.gridMode = k;
+    saveSettings();
+    showMode();
+    buildGrid();
+  };
+  // пока курсор над сеткой, она не перестраивается сама — чтобы график не уехал из-под мыши
+  $('grid').addEventListener('mouseenter', () => { gridHover = true; });
+  $('grid').addEventListener('mouseleave', () => { gridHover = false; if (gridPending) syncSpikeGrid(); });
+
   $('gridCount').value = String(settings.gridCount);
   $('gridCount').onchange = (e) => { settings.gridCount = +e.target.value; saveSettings(); buildGrid(); };
 
@@ -1704,6 +1856,8 @@ async function main() {
   setInterval(() => loadTickers().catch((e) => console.warn('тикеры', e)), TICKER_POLL_MS);
   Dens.onUpdate(updateDensViews);
   Alerts.init();
+  Spikes.onEvent(queueSpikeGrid);
+  setInterval(() => { if (settings.gridMode === 'spikes') for (const g of gridCharts) updateCellHead(g); }, 30e3);
   Backup.afterStart((text) => toast(text, 6000));
   setInterval(() => { if (settings.setup.show && !$('big').classList.contains('hidden')) refreshChartSetups(); }, 60e3);
   refreshSpikeTracking();
