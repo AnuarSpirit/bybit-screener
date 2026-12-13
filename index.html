@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Скринер Bybit</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand" title="Скринер Bybit&#10;Бессрочные USDT-фьючерсы Bybit, публичные данные в реальном времени">Скринер</div>
+
+  <div class="group">
+    <label title="Таймфрейм мини-графиков&#10;Длительность одной свечи в сетке графиков справа">Таймфрейм</label>
+    <div class="seg" id="tfGrid"></div>
+  </div>
+
+  <div class="group">
+    <label for="gridCount">Графиков</label>
+    <select id="gridCount" title="Сколько мини-графиков в сетке&#10;Берутся первые монеты из таблицы — в текущей сортировке и с текущими фильтрами">
+      <option>12</option><option>24</option><option>36</option><option>48</option>
+    </select>
+  </div>
+
+  <div class="group">
+    <label for="market">Рынок</label>
+    <select id="market" title="Какие инструменты показывать&#10;Bybit торгует не только криптовалютами, но и токенами акций (NVDA, SPY…), ETF, золотом и валютами. Фильтр действует на таблицу, сетку, всплески и плотности">
+      <option value="crypto">Крипто</option>
+      <option value="tradfi">Акции, ETF, товары</option>
+      <option value="all">Все</option>
+    </select>
+  </div>
+
+  <div class="group">
+    <label for="minTurnover">Оборот от, $M</label>
+    <input id="minTurnover" type="number" min="0" step="1" value="0" title="Минимальный оборот за 24 часа, млн $&#10;Скрывает неликвидные монеты. Например, 10 — только монеты с оборотом от $10 млн. Отмеченные монеты видны всегда">
+  </div>
+
+  <div class="group grow">
+    <input id="search" type="search" placeholder="Поиск монеты…" autocomplete="off" title="Поиск монеты&#10;Введите часть названия, например SOL или PEPE">
+  </div>
+
+  <button id="openBt" class="btn" title="Бэктест сетапа&#10;Проверить стратегию «коробка вчерашнего дня + вынос + V-разворот» на истории: сколько сделок, процент прибыльных, итог с комиссиями">🧪 Бэктест</button>
+
+  <button id="alertsBtn" class="btn al-btn" title="Алерты — вкл/выкл&#10;🔔 — скринер присылает уведомления (звук, экран, Telegram); 🔕 — молчит. Что и куда присылать — в ⚙ Настройках, список событий — во вкладке «Алерты» под таблицей">🔔</button>
+
+  <button id="openSettings" class="btn" title="Настройки&#10;Алерты и Telegram, калькулятор позиции, параметры сетапа">⚙ Настройки</button>
+
+  <button id="refreshGrid" class="btn" title="Обновить сетку графиков&#10;Сетка не перестраивается сама, чтобы графики не прыгали. Нажмите, чтобы заново взять первые монеты из таблицы">↻ Сетка</button>
+
+  <div class="status" title="Подключение к Bybit&#10;Зелёный — данные идут в реальном времени. «всплески N/400» — сколько монет уже отслеживается на всплески"><span id="wsDot" class="dot"></span><span id="statusText">подключение…</span></div>
+</header>
+
+<main class="layout">
+  <aside class="side">
+    <div class="side-head">
+      <span title="Сколько монет в таблице&#10;С учётом поиска, фильтра оборота и фильтра меток"><span id="rowCount">—</span> монет</span>
+      <div id="markBar" class="mark-bar"></div>
+    </div>
+    <div class="table-wrap">
+      <table id="table">
+        <thead>
+          <tr>
+            <th data-key="mark" class="mark-h" title="Цветные метки&#10;Клик по кружку у монеты — выбрать цвет. Клик по заголовку — сортировка по меткам"><span class="mdot empty"></span></th>
+            <th data-key="symbol" class="l" title="Монета&#10;Клик по строке — открыть график и скопировать тикер. Клик по заголовку — сортировка по алфавиту">Монета</th>
+            <th data-key="last" title="Последняя цена, $">Цена</th>
+            <th data-key="ch5" title="Изменение цены за 5 минут, %&#10;Сортируйте, чтобы найти монеты, которые прямо сейчас резко двигаются">5м %</th>
+            <th data-key="ch15" title="Изменение цены за 15 минут, %">15м %</th>
+            <th data-key="ch1h" title="Изменение цены за 1 час, %">1ч %</th>
+            <th data-key="ch24" title="Изменение цены за 24 часа, %">24ч %</th>
+            <th data-key="volx" title="Всплеск объёма&#10;Объём за последние 5 минут относительно среднего за час. ×3 — торгуют в 3 раза активнее обычного">Объём ×</th>
+            <th data-key="dDist" title="Ближайшая плотность&#10;Крупная лимитная заявка: размер и расстояние от цены. Зелёная — на покупку (поддержка снизу), красная — на продажу (сопротивление сверху). Клик — сортировка: ближайшие сверху">Плотн.</th>
+            <th data-key="vol24" title="Волатильность за 24 часа, %&#10;Насколько максимум суток выше минимума. Больше — монета сильнее «ходит»">Волат. %</th>
+            <th data-key="turnover" title="Оборот за 24 часа, $&#10;Сколько долларов проторговали за сутки — показатель ликвидности">Оборот</th>
+            <th data-key="funding" title="Ставка финансирования, %&#10;Плюс — лонгов больше, они платят шортам; минус — наоборот. Сильный перекос бывает перед разворотом">Фанд. %</th>
+            <th data-key="oi" title="Открытый интерес, $&#10;Сумма всех открытых позиций по монете">OI</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div class="feed-panel">
+      <div class="feed-head">
+        <div id="feedTabs" class="tabs">
+          <button data-tab="spikes" class="on" title="Лента всплесков&#10;Резкие движения цены и объёма в реальном времени">Всплески</button>
+          <button data-tab="dens" title="Плотности&#10;Все найденные крупные заявки в стаканах, ближайшие к цене — сверху. Клик по строке — открыть график">Плотности</button>
+          <button data-tab="alerts" title="Алерты&#10;Все сработавшие уведомления: уровни, плотности, всплески, сетапы. Клик по строке — открыть график">Алерты<span id="alUnread" class="badge" hidden></span></button>
+        </div>
+        <span id="spikeCfg" class="cfg">
+        <b hidden title="Лента всплесков&#10;Событие — цена за 5 минут изменилась на порог, или объём вырос в N раз при движении цены от половины порога. Клик по событию — открыть график">Всплески</b>
+        <label title="Порог цены&#10;На сколько % должна измениться цена за 5 минут, чтобы попасть в ленту">цена 5м ≥ <input id="spikePct" type="number" min="0.1" step="0.5">%</label>
+        <label title="Порог объёма&#10;Во сколько раз объём за 5 минут должен превысить средний">объём ≥ ×<input id="spikeVol" type="number" min="1" step="0.5"></label>
+        </span>
+        <span id="densCfg" class="cfg" hidden>
+          <label title="Минимальный размер плотности, тыс. $&#10;Заявки меньше этой суммы не считаются плотностью. У большинства альткоинов Bybit крупнейшие заявки — $5–50K, поэтому высокий минимум оставит их без плотностей">от $<input id="densMin" type="number" min="0" step="5">K</label>
+          <label title="Доля от суточного оборота, %&#10;Плотность должна быть не меньше этой доли оборота монеты. Так порог сам подстраивается под монету: при 0,05% у BTC это около $1M, у монеты с оборотом $20M — $10K.&#10;Ещё плотность должна быть втрое крупнее 90% остальных заявок рядом с ценой — это считается само">и ≥<input id="densTurn" type="number" min="0" step="0.05">% об.</label>
+          <label title="Расстояние до цены, %&#10;Искать плотности не дальше этого расстояния от текущей цены">до<input id="densDist" type="number" min="0.1" step="0.5">%</label>
+          <label title="Время жизни, минут&#10;Показывать только плотности, которые стоят не меньше этого времени. Отсекает «мигающие» фейковые заявки">живёт ≥<input id="densLife" type="number" min="0" step="1">м</label>
+        </span>
+        <span id="alertsCfg" class="cfg" hidden>
+          <button id="alSettings" class="btn mini" title="Настроить алерты&#10;Что присылать и куда: звук, уведомление на экране, Telegram">⚙ Что и куда</button>
+          <button id="alClear" class="btn mini" title="Очистить список&#10;Удаляет историю алертов в этой вкладке. На Telegram не влияет">Очистить</button>
+        </span>
+      </div>
+      <div id="feed" class="feed"></div>
+    </div>
+  </aside>
+
+  <section class="main">
+    <div id="grid" class="grid"></div>
+
+    <div id="big" class="big hidden">
+      <div class="big-head">
+        <div class="big-title">
+          <button id="bigMark" class="mark-btn" title="Цветная метка монеты&#10;Клавиши 1–6 — поставить, 0 — снять"></button>
+          <strong id="bigSymbol" class="copyable" title="Скопировать тикер&#10;Клик — тикер в буфер обмена, чтобы вставить на бирже">—</strong>
+          <span id="bigPrice"></span>
+          <span id="bigChange"></span>
+        </div>
+        <div class="seg" id="tfBig"></div>
+        <div class="ind-bar" id="indBar"></div>
+        <button id="setupShow" class="btn setup-btn" title="Сетапы на графике — вкл/выкл&#10;Коробка вчерашнего дня (пунктир), окно сессии (синяя подсветка), вынос (жёлтая точка), вход (стрелка) и сделка с результатом. Лучше смотреть на 5м. Параметры — в ⚙ Настройках">Сетапы</button>
+        <button id="densShow" class="btn dens-btn" title="Плотности на графиках — вкл/выкл&#10;Зелёные линии — крупные заявки на покупку, красные — на продажу. На шкале: размер и сколько уже стоит. Пороги — во вкладке «Плотности» под таблицей">Плотности</button>
+        <div class="big-actions">
+          <a id="bigLink" class="btn" target="_blank" rel="noopener" title="Открыть на Bybit&#10;Торговый терминал этой монеты в новой вкладке">Bybit ↗</a>
+          <button id="bigFit" class="btn" title="Автомасштаб · клавиша A&#10;Вернуть график в экран, если он «уехал» после перетаскивания мышью. Также: двойной клик по шкале цены">⤢ Авто</button>
+          <button id="bigClose" class="btn" title="Закрыть график · Esc&#10;Вернуться к сетке графиков">✕</button>
+        </div>
+      </div>
+      <div class="big-body">
+        <div id="drawBar" class="drawbar"></div>
+        <div class="big-chart-wrap">
+          <div id="legend" class="legend"></div>
+          <div id="bigChart" class="big-chart"></div>
+        </div>
+      </div>
+      <div class="hint">
+        <span>Правый клик — уровень (по рисунку — удалить) · B — алерт на выделенный уровень · колесо — линейка · клик по рисунку — выделить и перекрасить · Del — удалить рисунок · ↑/↓ — соседняя монета · 1–6 — метка, 0 — снять · Esc — отмена/закрыть</span>
+        <a class="credit" href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener">Графики: TradingView Lightweight Charts</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<div id="bt" class="modal" hidden>
+  <div class="modal-box wide">
+    <div class="modal-head">
+      <b>Бэктест: коробка вчерашнего дня + вынос + V-разворот</b>
+      <button id="btClose" class="btn" title="Закрыть · Esc">✕</button>
+    </div>
+    <div class="bt-controls">
+      <label title="На каких монетах проверять">Монеты
+        <select id="btScope">
+          <option value="current">текущая (открытая на графике)</option>
+          <option value="marked">отмеченные цветом</option>
+          <option value="top20" selected>топ-20 по обороту</option>
+          <option value="top50">топ-50 по обороту</option>
+        </select>
+      </label>
+      <label title="Глубина истории. Больше дней — надёжнее статистика, но дольше загрузка">Период
+        <select id="btDays"><option>7</option><option>14</option><option selected>30</option><option>60</option></select>
+      </label>
+      <button id="btRun" class="btn primary">Запустить</button>
+      <span id="btProgress" class="muted"></span>
+    </div>
+    <p class="muted small">Параметры стратегии и комиссии — в ⚙ Настройках. Деньги считаются по риску из калькулятора. Если в одной свече задеты и цель и стоп — считается стоп (консервативно).</p>
+    <div id="btOut"></div>
+  </div>
+</div>
+
+<div id="settings" class="modal" hidden>
+  <div class="modal-box">
+    <div class="modal-head">
+      <b>Настройки</b>
+      <button id="settingsClose" class="btn" title="Закрыть · Esc">✕</button>
+    </div>
+    <nav id="sTabs" class="stabs">
+      <button data-stab="alerts" title="О каких событиях сообщать и куда: звук, экран, Telegram">🔔 Уведомления</button>
+      <button data-stab="tg" title="Подключение бота и что присылать в Telegram">✈️ Telegram<span id="tgTabDot" class="stab-dot"></span></button>
+      <button data-stab="calc" title="Депозит, риск, плечо и комиссии для позиций на графике">🧮 Калькулятор</button>
+      <button data-stab="setup" title="Параметры детектора сетапа «вынос + V-разворот»">🎯 Сетап</button>
+      <button data-stab="backup" title="Сохранить метки, рисунки и настройки в файл или загрузить их из файла">💾 Резервная копия</button>
+    </nav>
+
+    <!-- ===== Уведомления ===== -->
+    <section class="spane" data-pane="alerts" id="alertsSec">
+      <div class="al-off" hidden>🔕 Сейчас все уведомления выключены кнопкой в верхней панели — ничего не приходит. <button class="btn mini" data-al-enable>Включить</button></div>
+      <p class="muted">Включите нужные события и выберите, куда о них сообщать. Уведомления работают, пока скринер открыт: вкладку можно свернуть, но компьютер не должен спать.</p>
+
+      <div class="al-card" data-type="level">
+        <div class="al-card-head">
+          <label class="al-title"><input type="checkbox" data-k="on"> 📏 Уровни</label>
+          <div class="al-where"><span>Куда:</span>
+            <label class="pill" title="Звуковой сигнал"><input type="checkbox" data-k="snd">🔊 Звук</label>
+            <label class="pill" title="Всплывающее уведомление в углу экрана, поверх других окон"><input type="checkbox" data-k="pop">🖥 На экран</label>
+            <label class="pill" title="Сообщение в Telegram (бот подключается во вкладке «Telegram»)"><input type="checkbox" data-k="tg">✈️ Telegram</label>
+          </div>
+        </div>
+        <p class="al-desc">Цена дошла до уровня с колокольчиком 🔔. Чтобы поставить колокольчик, выделите уровень на графике и нажмите <b>B</b> (или 🔔 на панели слева). Срабатывает один раз.</p>
+        <div class="al-params">
+          <label class="check" title="Каждый новый уровень (правый клик) сразу получит колокольчик. Выключено — колокольчик ставите сами клавишей B"><input type="checkbox" data-k="auto"> ставить колокольчик на новые уровни сразу</label>
+        </div>
+      </div>
+
+      <div class="al-card" data-type="dens">
+        <div class="al-card-head">
+          <label class="al-title"><input type="checkbox" data-k="on"> 🧱 Плотности</label>
+          <div class="al-where"><span>Куда:</span>
+            <label class="pill" title="Звуковой сигнал"><input type="checkbox" data-k="snd">🔊 Звук</label>
+            <label class="pill" title="Всплывающее уведомление в углу экрана, поверх других окон"><input type="checkbox" data-k="pop">🖥 На экран</label>
+            <label class="pill" title="Сообщение в Telegram (бот подключается во вкладке «Telegram»)"><input type="checkbox" data-k="tg">✈️ Telegram</label>
+          </div>
+        </div>
+        <p class="al-desc">Цена подошла к крупной заявке в стакане.</p>
+        <div class="al-params">
+          <label title="Отмеченные — цветным кружком в таблице. «Все» — топ-60 по обороту + сетка + открытая монета: сообщений будет много">Монеты <select data-k="scope"><option value="marked">только отмеченные</option><option value="all">все со стаканом</option></select></label>
+          <label title="Насколько близко цена должна подойти к плотности">ближе <input type="number" data-k="near" min="0.05" step="0.05"> %</label>
+          <label title="Плотность должна простоять столько минут — отсекает фейковые заявки, которые ставят и сразу снимают">стоит не меньше <input type="number" data-k="minAge" min="0" step="1"> мин</label>
+          <label class="check" title="Сообщать, когда плотность, к которой подошла цена, съели (пробой) или сняли (заявку убрали)"><input type="checkbox" data-k="gone"> и когда её съели или сняли</label>
+        </div>
+      </div>
+
+      <div class="al-card" data-type="spike">
+        <div class="al-card-head">
+          <label class="al-title"><input type="checkbox" data-k="on"> ⚡ Всплески</label>
+          <div class="al-where"><span>Куда:</span>
+            <label class="pill" title="Звуковой сигнал"><input type="checkbox" data-k="snd">🔊 Звук</label>
+            <label class="pill" title="Всплывающее уведомление в углу экрана, поверх других окон"><input type="checkbox" data-k="pop">🖥 На экран</label>
+            <label class="pill" title="Сообщение в Telegram (бот подключается во вкладке «Telegram»)"><input type="checkbox" data-k="tg">✈️ Telegram</label>
+          </div>
+        </div>
+        <p class="al-desc">Резкое движение цены или объёма — те же события, что в ленте «Всплески» под таблицей. Пороги задаются там же.</p>
+        <div class="al-params">
+          <label title="«Все» — 400 самых ликвидных монет: в активный рынок это десятки сообщений в час">Монеты <select data-k="scope"><option value="marked">только отмеченные</option><option value="all">все</option></select></label>
+        </div>
+      </div>
+
+      <div class="al-card" data-type="setup">
+        <div class="al-card-head">
+          <label class="al-title"><input type="checkbox" data-k="on"> 🎯 Сетапы</label>
+          <div class="al-where"><span>Куда:</span>
+            <label class="pill" title="Звуковой сигнал"><input type="checkbox" data-k="snd">🔊 Звук</label>
+            <label class="pill" title="Всплывающее уведомление в углу экрана, поверх других окон"><input type="checkbox" data-k="pop">🖥 На экран</label>
+            <label class="pill" title="Сообщение в Telegram (бот подключается во вкладке «Telegram»)"><input type="checkbox" data-k="tg">✈️ Telegram</label>
+          </div>
+        </div>
+        <p class="al-desc">Новый сигнал «вынос + V-разворот». Проверка раз в 5 минут по закрытым свечам. В сообщении — вход, стоп, цель и объём по калькулятору.</p>
+        <div class="al-params">
+          <label title="Какие монеты проверять">Монеты <select data-k="scope"><option value="top">самые ликвидные + отмеченные</option><option value="marked">только отмеченные</option></select></label>
+          <label title="Сколько самых ликвидных монет проверять (для варианта «самые ликвидные»)">сколько ликвидных <input type="number" data-k="top" min="1" max="100" step="5"></label>
+        </div>
+      </div>
+
+      <div class="al-foot">
+        <span>Уведомления на экране: <span id="aPopState"></span></span>
+        <button id="aPopAsk" class="btn mini" title="Браузер спросит разрешение показывать уведомления">Разрешить</button>
+        <button id="aTestLocal" class="btn mini" title="Проиграть звук и показать тестовое уведомление">Проверить звук и экран</button>
+      </div>
+      <div class="al-foot" id="tgMissing" hidden>✈️ Telegram не подключён — туда ничего не придёт. <button class="btn mini" data-goto="tg">Подключить</button></div>
+    </section>
+
+    <!-- ===== Telegram ===== -->
+    <section class="spane" data-pane="tg">
+      <div class="al-off" hidden>🔕 Сейчас все уведомления выключены кнопкой в верхней панели — ничего не приходит. <button class="btn mini" data-al-enable>Включить</button></div>
+      <div id="tgState" class="tg-state"></div>
+
+      <h4>Что присылать в Telegram</h4>
+      <div class="tg-what">
+        <label class="check" data-type="level"><input type="checkbox" data-k="tgx"> <span>📏 <b>Уровни</b> <span class="muted">— цена дошла до уровня с колокольчиком 🔔</span></span></label>
+        <label class="check" data-type="dens"><input type="checkbox" data-k="tgx"> <span>🧱 <b>Плотности</b> <span class="muted">— цена подошла к крупной заявке</span> <span class="tg-hint" data-hint="dens"></span></span></label>
+        <label class="check" data-type="spike"><input type="checkbox" data-k="tgx"> <span>⚡ <b>Всплески</b> <span class="muted">— резкое движение цены или объёма</span> <span class="tg-hint" data-hint="spike"></span></span></label>
+        <label class="check" data-type="setup"><input type="checkbox" data-k="tgx"> <span>🎯 <b>Сетапы</b> <span class="muted">— сигнал «вынос + V-разворот»</span> <span class="tg-hint" data-hint="setup"></span></span></label>
+      </div>
+      <p class="muted small">По каким монетам и с какими порогами — во вкладке <button class="lnk" data-goto="alerts">🔔 Уведомления</button>.</p>
+
+      <h4>Подключение бота</h4>
+      <details id="tgHow" class="tg-how">
+        <summary>Как подключить — 4 шага</summary>
+        <ol class="al-steps muted">
+          <li>В Telegram откройте <b>@BotFather</b> → команда <b>/newbot</b> → придумайте имя. Он пришлёт токен вида <code>123456789:AAH…</code></li>
+          <li>Вставьте токен в поле ниже.</li>
+          <li><b>Личный чат:</b> откройте своего бота и нажмите «Start». <b>Группа:</b> добавьте бота в группу и напишите там <b>/start</b>.</li>
+          <li>Нажмите «Найти чат», выберите его и нажмите «Тест».</li>
+        </ol>
+      </details>
+      <div class="form">
+        <label title="Токен бота от @BotFather&#10;Хранится только в этом браузере и отправляется только в Telegram">Токен бота<input id="tgToken" type="password" placeholder="123456789:AAH…" autocomplete="off" spellcheck="false"></label>
+        <label title="Куда присылать&#10;Чаты, где бот получил сообщение или куда его добавили за последние сутки">Чат<span class="row"><select id="tgChat"></select><button id="tgFind" class="btn mini">Найти чат</button><button id="tgTest" class="btn mini">Тест</button></span></label>
+      </div>
+      <p id="tgStatus" class="muted small"></p>
+    </section>
+
+    <!-- ===== Калькулятор ===== -->
+    <section class="spane" data-pane="calc">
+      <p class="muted">Работает на каждой позиции «Лонг» / «Шорт» на графике: считает, сколько монет брать, чтобы при стопе потерять ровно заданный риск, и сколько получится при цели. Комиссии учитываются. Подробности — кликните по позиции.</p>
+      <div class="form">
+        <label title="Депозит&#10;Сумма на счёте, от которой считается риск">Депозит, $<input id="cDeposit" type="number" min="0" step="10"></label>
+        <label title="Риск на сделку&#10;Какую долю депозита вы готовы потерять, если сработает стоп. Обычно 0.5–2%">Риск на сделку, %<span class="row"><input id="cRisk" type="number" min="0" step="0.25"><span id="cRiskUsd" class="muted"></span></span></label>
+        <label title="Плечо&#10;Влияет только на маржу и цену ликвидации. Размер позиции и риск в $ от плеча не зависят">Плечо, ×<input id="cLev" type="number" min="1" max="100" step="1"></label>
+        <label title="Как вы входите в сделку&#10;По рынку — комиссия тейкера, лимитным ордером — комиссия мейкера">Вход<select id="cEntry"><option value="market">по рынку (taker)</option><option value="limit">лимиткой (maker)</option></select></label>
+        <label title="Комиссия тейкера&#10;Рыночные ордера. Стоп считается исполненным по рынку. Bybit по умолчанию: 0.055%">Комиссия taker, %<input id="cTaker" type="number" min="0" step="0.005"></label>
+        <label title="Комиссия мейкера&#10;Лимитные ордера. Цель (тейк) считается лимитным ордером. Bybit по умолчанию: 0.02%">Комиссия maker, %<input id="cMaker" type="number" min="0" step="0.005"></label>
+      </div>
+      <p class="muted small">Цена ликвидации — приблизительная, для изолированной маржи. Объём округляется вниз до шага лота монеты на Bybit.</p>
+    </section>
+
+    <!-- ===== Резервная копия ===== -->
+    <section class="spane" data-pane="backup">
+      <p class="muted">Метки монет, уровни и рисунки, настройки и бот Telegram хранятся только в этом браузере. Если очистить данные браузера или переустановить систему, они пропадут. Сохраните их в файл, а потом загрузите обратно: здесь или на другом компьютере.</p>
+      <div class="bk-now"><span class="muted">Сейчас в браузере:</span> <span id="bkSummary"></span></div>
+
+      <h4>Сохранить в файл</h4>
+      <label class="check bk-tg"><input type="checkbox" id="bkToken" checked> вместе с ботом Telegram (токен и чат)</label>
+      <p class="muted small">Снимите галочку, если отдаёте файл другому человеку: по токену можно писать от имени вашего бота.</p>
+      <div class="al-foot"><button id="bkExport" class="btn primary">💾 Сохранить в файл</button><span id="bkLast"></span></div>
+
+      <h4>Загрузить из файла</h4>
+      <p class="muted small">Метки, рисунки и настройки в этом браузере заменятся данными из файла, страница перезагрузится. Если в файле нет бота Telegram, ваш останется подключённым.</p>
+      <div class="al-foot"><button id="bkImport" class="btn">📂 Загрузить из файла…</button><input id="bkFile" type="file" accept=".json,application/json" hidden></div>
+      <p id="bkStatus" class="small"></p>
+    </section>
+
+    <!-- ===== Сетап ===== -->
+    <section class="spane" data-pane="setup">
+      <h3>«Коробка вчерашнего дня + вынос + V-разворот»</h3>
+      <p class="muted">Тренд на дневке → прокол вчерашнего минимума (для лонга) или максимума (для шорта) в окне сессии → быстрый разворот на 5м с закрытием обратно за уровень → вход, стоп за выносом, цель R× риска.</p>
+      <div class="form">
+        <label title="Как определять тренд на дневке&#10;EMA: цена выше EMA и EMA растёт — только лонги; ниже и падает — только шорты; иначе день пропускается. «Не учитывать» — ищем в обе стороны">Тренд 1D<select id="sTrendMode"><option value="ema">по EMA</option><option value="off">не учитывать</option></select></label>
+        <label title="Период EMA на дневках и за сколько дней проверять её наклон">EMA, дней / наклон за, дней<span class="row"><input id="sTrendEma" type="number" min="2" step="1"><input id="sTrendSlope" type="number" min="1" step="1"></span></label>
+        <label title="Окно выноса, часы UTC&#10;Прокол вчерашнего уровня ищется только в эти часы. 0–24 — весь день. 7–12 UTC — открытие Лондона">Сессия, часы UTC<span class="row"><input id="sSessStart" type="number" min="0" max="23" step="1"><input id="sSessEnd" type="number" min="1" max="24" step="1"></span><span id="sSessLocal" class="muted"></span></label>
+        <label title="Окно подтверждения&#10;Сколько 5-минутных свечей после прокола ждать разворота. 12 = 1 час">Ждать разворот, свечей 5м<input id="sConfirm" type="number" min="1" step="1"></label>
+        <label title="V-образность&#10;Не больше стольких свечей от экстремума выноса до подтверждающей свечи. Меньше — строже (только резкие развороты)">V-разворот, макс. свечей<input id="sRev" type="number" min="0" step="1"></label>
+        <label title="Глубина отката&#10;Подтверждающая свеча должна вернуть не меньше этой доли импульса выноса. 0.33 = треть">Мин. откат (доля)<input id="sRetr" type="number" min="0" max="1" step="0.05"></label>
+        <label title="Начало импульса&#10;Откат меряется от максимума (для лонга) за столько свечей до прокола">Импульс: свечей до прокола<input id="sLeg" type="number" min="1" step="1"></label>
+        <label title="Запас стопа&#10;Стоп ставится за экстремумом выноса на столько процентов">Запас стопа, %<input id="sPad" type="number" min="0" step="0.05"></label>
+        <label title="Цель в R&#10;2 = прибыль в два раза больше риска (до комиссий)">Цель, R<input id="sRr" type="number" min="0.5" step="0.25"></label>
+        <label title="Если ни цель, ни стоп не сработали за это время — сделка закрывается по рынку">Макс. держать, часов<input id="sHold" type="number" min="1" step="1"></label>
+        <label class="check" title="Имбаланс (FVG)&#10;Засчитывать закрытие выше зоны разрыва в импульсе выноса, даже если цена ещё не вернулась за вчерашний уровень"><input id="sFvg" type="checkbox"> Учитывать имбаланс</label>
+        <label class="check" title="Свеча-прокол&#10;Разрешить подтверждение той же свечой, которая проколола уровень (длинная тень и закрытие обратно)"><input id="sSame" type="checkbox"> Подтверждение свечой прокола</label>
+        <label title="За сколько дней показывать сетапы на графике">На графике, дней<input id="sChartDays" type="number" min="1" max="60" step="1"></label>
+      </div>
+    </section>
+  </div>
+</div>
+<div id="markPop" class="mark-pop"></div>
+
+<script src="vendor/lightweight-charts.js"></script>
+<script src="backup.js"></script>
+<script src="drawings.js"></script>
+<script src="densities.js"></script>
+<script src="setups.js"></script>
+<script src="alerts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
